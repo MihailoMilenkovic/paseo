@@ -1,3 +1,7 @@
+import type {
+  AgentBackgroundTaskTarget,
+  AgentBackgroundTaskResult,
+} from "@getpaseo/protocol/messages";
 import {
   DiffStreamRouter,
   DiffSubscriptionError,
@@ -4385,6 +4389,54 @@ export class DaemonClient {
       throw new Error(payload.error ?? "Agent rewind failed");
     }
     return payload;
+  }
+
+  async backgroundAgentTask(
+    agentId: string,
+    target: AgentBackgroundTaskTarget,
+  ): Promise<AgentBackgroundTaskResult> {
+    const serverInfo = this.lastServerInfoMessage;
+    if (!this.isConnected || !serverInfo) {
+      // Nothing was sent, so this is not a capability answer.
+      throw Object.assign(new Error("The daemon is offline"), {
+        code: "host_offline",
+        serverId: this.destinationServerId,
+      });
+    }
+    // COMPAT(targetedTaskBackgrounding): added in v0.17.4, drop the gate when floor >= v0.17.4.
+    if (serverInfo.features?.targetedTaskBackgrounding !== true) {
+      return { status: "unsupported" };
+    }
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.task.background.request",
+      requestId,
+      agentId,
+      target,
+    });
+    try {
+      return await this.sendRequest({
+        requestId,
+        message,
+        options: { skipQueue: true },
+        select: (msg) =>
+          msg.type === "agent.task.background.response" && msg.payload.requestId === requestId
+            ? msg.payload.result
+            : null,
+      });
+    } catch (error) {
+      // An authorization refusal happens before dispatch: nothing was requested.
+      if (
+        error instanceof DaemonRpcError &&
+        (error.code === "access_denied" || error.code === "permission_denied")
+      ) {
+        throw error;
+      }
+      return {
+        status: "unconfirmed",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   async cancelAgent(agentId: string): Promise<void> {
