@@ -10654,3 +10654,83 @@ test("targeted background control keeps a lost reply unconfirmed without replay 
   await reconnecting;
   expect(mock.sent).toEqual([]);
 });
+
+describe("targeted background control refusals before dispatch", () => {
+  const target = {
+    expectedTaskId: "native-task-a",
+    expectedNativeSessionId: "session-a",
+    expectedTurnId: "turn-a",
+    toolUseId: "tool-a",
+  };
+
+  test("throws an authorization refusal instead of reporting an unconfirmed outcome", async () => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "background-test",
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { targetedTaskBackgrounding: true } });
+    await connected;
+    const result = client.backgroundAgentTask("agent-a", target);
+    const request = parseSentFrame(mock.sent.at(-1));
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "rpc_error",
+        payload: {
+          requestId: request.requestId,
+          requestType: "agent.task.background.request",
+          error: "Session is not authorized for agent.task.background.request",
+          code: "access_denied",
+        },
+      }),
+    );
+    await expect(result).rejects.toMatchObject({ code: "access_denied" });
+  });
+
+  test("reports a handler failure as unconfirmed", async () => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "background-test",
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { targetedTaskBackgrounding: true } });
+    await connected;
+    const result = client.backgroundAgentTask("agent-a", target);
+    const request = parseSentFrame(mock.sent.at(-1));
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "rpc_error",
+        payload: {
+          requestId: request.requestId,
+          requestType: "agent.task.background.request",
+          error: "Request failed: synthetic",
+          code: "handler_error",
+        },
+      }),
+    );
+    expect(await result).toEqual({ status: "unconfirmed", error: expect.any(String) });
+  });
+
+  test("throws host_offline without sending when it has no connection", async () => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "background-test",
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    await expect(client.backgroundAgentTask("agent-a", target)).rejects.toMatchObject({
+      code: "host_offline",
+    });
+    expect(mock.sent).toEqual([]);
+  });
+});

@@ -2484,6 +2484,11 @@ class ClaudeAgentSession implements AgentSession {
     },
     getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
     readWorkflowResult: readClaudeWorkflowResultFile,
+    onIgnoredNativeTaskMessage: (reason, message) =>
+      this.logger.debug(
+        { reason, message, claudeSessionId: this.claudeSessionId },
+        "Ignored Claude native task message",
+      ),
   });
   /**
    * Task-launch tool calls Claude has answered while native work continues. Keep the original
@@ -2826,18 +2831,26 @@ class ClaudeAgentSession implements AgentSession {
   async backgroundTask(target: AgentBackgroundTaskTarget): Promise<AgentBackgroundTaskResult> {
     const query = this.activeForegroundQuery;
     if (!query || this.query !== query || !this.matchesForegroundTask(target)) {
+      this.logger.debug({ target }, "Claude task background request is stale before dispatch");
       return { status: "stale" };
     }
     if (typeof query.backgroundTasks !== "function") {
       return { status: "unsupported" };
     }
     const task = this.taskProtocolSource.getNativeTask(target.toolUseId);
-    if (!task || task.state !== "foreground") return { status: "refused" };
+    if (!task || task.state !== "foreground") {
+      this.logger.debug(
+        { target, observedState: task?.state ?? null },
+        "Claude task background request refused: no observed foreground task",
+      );
+      return { status: "refused" };
+    }
     if (
       task.taskId !== target.expectedTaskId ||
       task.nativeSessionId !== target.expectedNativeSessionId ||
       task.turnId !== target.expectedTurnId
     ) {
+      this.logger.debug({ target, observed: task }, "Claude task background target is stale");
       return { status: "stale" };
     }
     try {
@@ -2847,6 +2860,10 @@ class ClaudeAgentSession implements AgentSession {
         ? { status: "requested" }
         : { status: "refused" };
     } catch (error) {
+      this.logger.warn(
+        { err: error, target },
+        "Claude backgroundTasks failed; the outcome is unknown and is not retried",
+      );
       return {
         status: "unconfirmed",
         error: error instanceof Error ? error.message : String(error),

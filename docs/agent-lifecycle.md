@@ -121,7 +121,8 @@ Accepting new work after an ambiguous interruption would create a split-brain se
 
 Hosts advertise `features.targetedTaskBackgrounding`. Claude sessions advertise
 `capabilities.supportsTaskBackgrounding`; other providers do not gain this capability.
-The client returns `unsupported` without dispatch when the host lacks the feature.
+The client returns `unsupported` without dispatch when the host lacks the feature. It throws
+`host_offline` when it has no connection or server info, because that is not a capability answer.
 
 Read `fetchAgent().agent.persistence.sessionId` and `activeTurn.turnId`, then read a running
 `tool_call` from `fetchAgentTimeline()`. Its typed `metadata.nativeTask` carries the observed
@@ -149,8 +150,11 @@ agent. It preserves the existing runtime and tool-result path.
 | `requested`   | The SDK acknowledged the request. Observe matching native task state before reporting it as backgrounded. |
 | `refused`     | No observed foreground task is eligible, or the SDK returned false.                                       |
 | `unsupported` | The host or provider has no background-task operation.                                                    |
-| `stale`       | The captured session, turn, query, or active tool no longer matches.                                      |
+| `stale`       | The agent, its runtime, or the captured session, turn, query, or active tool no longer matches.           |
 | `unconfirmed` | Dispatch or its reply failed. The error is retained; no automatic retry occurs.                           |
+
+An authorization refusal (`access_denied` or `permission_denied`) happens before dispatch. The
+client throws it instead of returning a status.
 
 A running Bash tool card alone does not establish eligibility. Wait for the matching native
 `task_started` observation; do not use an elapsed-time threshold. A completed tool call may still

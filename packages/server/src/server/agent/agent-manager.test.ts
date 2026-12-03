@@ -16348,3 +16348,15 @@ test("targeted background control releases the mutation lock while its native re
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("targeted background control reports an unknown or released agent as stale without dispatch", async () => {
+  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, logger });
+  expect(
+    await manager.backgroundAgentTask("00000000-0000-4000-8000-000000000000", {
+      expectedTaskId: "native-task-a",
+      expectedNativeSessionId: "session-a",
+      expectedTurnId: "turn-a",
+      toolUseId: "tool-a",
+    }),
+  ).toEqual({ status: "stale" });
+});

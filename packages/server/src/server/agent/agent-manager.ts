@@ -3670,6 +3670,10 @@ export class AgentManager {
   ): Promise<AgentBackgroundTaskResult> {
     const { pending } = await this.runForegroundMutation(agentId, async () => {
       await this.drainSessionEvents(agentId);
+      // An unknown agent or a released runtime cannot own the captured native session.
+      if (!this.agents.get(validateAgentId(agentId, "backgroundAgentTask"))?.session) {
+        return { pending: Promise.resolve<AgentBackgroundTaskResult>({ status: "stale" }) };
+      }
       const agent = this.requireSessionAgent(agentId);
       if ((agent.activeForegroundTurnId ?? agent.activeTurnId) !== target.expectedTurnId) {
         return { pending: Promise.resolve<AgentBackgroundTaskResult>({ status: "stale" }) };

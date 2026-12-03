@@ -4395,7 +4395,16 @@ export class DaemonClient {
     agentId: string,
     target: AgentBackgroundTaskTarget,
   ): Promise<AgentBackgroundTaskResult> {
-    if (this.lastServerInfoMessage?.features?.targetedTaskBackgrounding !== true) {
+    const serverInfo = this.lastServerInfoMessage;
+    if (!this.isConnected || !serverInfo) {
+      // Nothing was sent, so this is not a capability answer.
+      throw Object.assign(new Error("The daemon is offline"), {
+        code: "host_offline",
+        serverId: this.destinationServerId,
+      });
+    }
+    // COMPAT(targetedTaskBackgrounding): added in v0.17.4, drop the gate when floor >= v0.17.4.
+    if (serverInfo.features?.targetedTaskBackgrounding !== true) {
       return { status: "unsupported" };
     }
     const requestId = this.createRequestId();
@@ -4416,6 +4425,13 @@ export class DaemonClient {
             : null,
       });
     } catch (error) {
+      // An authorization refusal happens before dispatch: nothing was requested.
+      if (
+        error instanceof DaemonRpcError &&
+        (error.code === "access_denied" || error.code === "permission_denied")
+      ) {
+        throw error;
+      }
       return {
         status: "unconfirmed",
         error: error instanceof Error ? error.message : String(error),

@@ -5427,6 +5427,10 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.task.background.request" }>,
   ): Promise<void> {
     const result = await this.agentManager.backgroundAgentTask(msg.agentId, msg.target);
+    this.sessionLogger.info(
+      { agentId: msg.agentId, requestId: msg.requestId, target: msg.target, result },
+      "agent.task.background result",
+    );
     this.emit({
       type: "agent.task.background.response",
       payload: { requestId: msg.requestId, agentId: msg.agentId, result },

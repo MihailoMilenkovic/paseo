@@ -138,6 +138,8 @@ export interface ClaudeRestoredSubagent {
 
 export interface ClaudeTaskProtocolSourceInput {
   getToolContext?: (toolUseId: string) => { nativeSessionId: string; turnId: string } | null;
+  /** Reports a task message for a supported task that cannot be bound to its observed tool. */
+  onIgnoredNativeTaskMessage?: (reason: string, message: SDKMessage) => void;
   /**
    * The parent's Task tool input, by tool_use id.
    *
@@ -161,7 +163,12 @@ interface NativeTaskRegistration {
 
 export class ClaudeTaskProtocolSource {
   private readonly nativeTasksById = new Map<string, NativeTaskRegistration>();
+  /** tool_use id -> native task id, so card rendering does not scan every task. */
+  private readonly nativeTaskIdByToolUseId = new Map<string, string>();
   private readonly getToolContext: NonNullable<ClaudeTaskProtocolSourceInput["getToolContext"]>;
+  private readonly onIgnoredNativeTaskMessage: NonNullable<
+    ClaudeTaskProtocolSourceInput["onIgnoredNativeTaskMessage"]
+  >;
   /** task_id -> canonical subagent id (the Task tool_use id). Populated by task_started. */
   private readonly subagentIdByTaskId = new Map<string, string>();
   /** Every announced tool id -> the first tool id that publicly identifies the child. */
@@ -207,6 +214,7 @@ export class ClaudeTaskProtocolSource {
 
   constructor(input: ClaudeTaskProtocolSourceInput = {}) {
     this.getToolContext = input.getToolContext ?? (() => null);
+    this.onIgnoredNativeTaskMessage = input.onIgnoredNativeTaskMessage ?? (() => undefined);
     this.getToolInput = input.getToolInput ?? (() => null);
     this.readWorkflowResult = input.readWorkflowResult ?? (() => undefined);
   }
@@ -267,9 +275,8 @@ export class ClaudeTaskProtocolSource {
   }
 
   getNativeTask(toolUseId: string): AgentNativeTaskObservation | undefined {
-    return [...this.nativeTasksById.values()].find(
-      ({ observation }) => observation.toolUseId === toolUseId,
-    )?.observation;
+    const taskId = this.nativeTaskIdByToolUseId.get(toolUseId);
+    return taskId === undefined ? undefined : this.nativeTasksById.get(taskId)?.observation;
   }
 
   observeNativeTask(message: SDKMessage): AgentNativeTaskObservation | null {
@@ -277,15 +284,20 @@ export class ClaudeTaskProtocolSource {
     if (message.subtype === "task_started") return this.observeNativeTaskStarted(message);
     if (message.subtype !== "task_updated" && message.subtype !== "task_notification") return null;
     const existing = this.nativeTasksById.get(message.task_id);
+    // An unregistered task was filtered or refused when its task_started arrived.
+    if (!existing) return null;
     if (
-      !existing ||
       existing.observation.nativeSessionId !== message.session_id ||
       existing.runId !== message.run_id
-    )
+    ) {
+      this.onIgnoredNativeTaskMessage("session or run mismatch", message);
       return null;
+    }
     if (message.subtype === "task_notification") {
-      if (message.tool_use_id && message.tool_use_id !== existing.observation.toolUseId)
+      if (message.tool_use_id && message.tool_use_id !== existing.observation.toolUseId) {
+        this.onIgnoredNativeTaskMessage("tool_use_id mismatch", message);
         return null;
+      }
       return this.updateNativeTask(existing, message.status);
     }
     return this.updateNativeTask(existing, message.patch.status, message.patch.is_backgrounded);
@@ -307,12 +319,20 @@ export class ClaudeTaskProtocolSource {
         existing.observation.nativeSessionId !== message.session_id ||
         existing.observation.toolUseId !== message.tool_use_id ||
         existing.runId !== message.run_id
-      )
+      ) {
+        this.onIgnoredNativeTaskMessage("re-announcement identity mismatch", message);
         return null;
+      }
       return this.updateNativeTask(existing, undefined, message.is_backgrounded);
     }
     const context = this.getToolContext(message.tool_use_id);
-    if (!context || context.nativeSessionId !== message.session_id) return null;
+    if (!context || context.nativeSessionId !== message.session_id) {
+      this.onIgnoredNativeTaskMessage(
+        context ? "session mismatch" : "no observed tool, turn, or session context",
+        message,
+      );
+      return null;
+    }
     const task: AgentNativeTaskObservation = {
       ...context,
       toolUseId: message.tool_use_id,
@@ -320,6 +340,7 @@ export class ClaudeTaskProtocolSource {
       state: observedNativeTaskPlacement(message.is_backgrounded),
     };
     this.nativeTasksById.set(task.taskId, { observation: task, runId: message.run_id });
+    this.nativeTaskIdByToolUseId.set(task.toolUseId, task.taskId);
     return task;
   }
 
@@ -374,6 +395,7 @@ export class ClaudeTaskProtocolSource {
    */
   reset(): void {
     this.nativeTasksById.clear();
+    this.nativeTaskIdByToolUseId.clear();
     this.subagentIdByTaskId.clear();
     this.canonicalIdByToolUseId.clear();
     this.ownerSubagentIdByToolUseId.clear();
